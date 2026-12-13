@@ -7,7 +7,7 @@ import { Badge, Empty, Modal, useAction, useToast } from "../../components/ui";
 import { useData } from "../../data";
 import { call, db } from "../../firebase";
 import { printReceipt } from "../../lib/receipt";
-import { atLeast, fmtTime, money, newId, PAY_LABEL, PAY_NAME, todayStr } from "../../lib/util";
+import { atLeast, fmtTime, money, newId, PAY_LABEL, PAY_NAME, pctToZhe, todayStr } from "../../lib/util";
 import type { PosOrder, Shopper } from "../../types";
 import { InvoiceInfo } from "./Checkout";
 import { getDeviceLocationId } from "../../lib/location";
@@ -24,6 +24,7 @@ interface OnlineOrder {
   total: number;
   pointsUsed: number;
   items: string[];
+  lines?: { title: string; qty: number; unitPrice: number; total: number; variantId: string | null }[];
 }
 const ONLINE_STATUS: Record<string, string> = { PROCESSING: "處理中", CLOSED: "已結案", CANCELED: "已取消", RETURN: "退貨" };
 
@@ -410,6 +411,7 @@ export function Members() {
   const [online, setOnline] = useState<OnlineOrder[] | null>(null);
   const [onlineErr, setOnlineErr] = useState<string | null>(null);
   const [src, setSrc] = useState<"all" | "store" | "online">("all");
+  const [openRow, setOpenRow] = useState<string | null>(null);
   const nav = useNavigate();
   useEffect(() => {
     setOnline(null);
@@ -508,7 +510,7 @@ export function Members() {
           </div>
           {onlineErr && src !== "store" && <p className="notice notice-warn">網店訂單讀取失敗：{onlineErr}</p>}
           {(() => {
-            type Row = { key: string; src: "store" | "online"; at: number; no: string; items: string; total: number; earned: number; used: number; back: number; status: React.ReactNode };
+            type Row = { key: string; src: "store" | "online"; at: number; no: string; items: string; count: number; total: number; earned: number; used: number; back: number; status: React.ReactNode; store?: PosOrder; online?: OnlineOrder };
             const rows: Row[] = [
               ...(src === "online"
                 ? []
@@ -518,6 +520,8 @@ export function Members() {
                     at: o.createdAt?.toMillis?.() ?? 0,
                     no: o.orderNo,
                     items: o.lines.map((l) => l.productTitle).join("、"),
+                    count: o.lines.reduce((s2, l) => s2 + l.qty, 0),
+                    store: o,
                     total: o.total,
                     earned: o.rewardEarned ?? 0,
                     used: o.rewardPoints ?? 0,
@@ -532,6 +536,8 @@ export function Members() {
                     at: new Date(o.createdAt).getTime(),
                     no: o.orderNumber,
                     items: o.items.join("、"),
+                    count: o.lines ? o.lines.reduce((s2, l) => s2 + l.qty, 0) : o.items.length,
+                    online: o,
                     total: o.total,
                     earned: 0,
                     used: o.pointsUsed,
@@ -543,7 +549,8 @@ export function Members() {
             if (!rows.length) return <Empty>{src === "online" ? "沒有網店訂單" : src === "store" ? "沒有門市消費紀錄" : "沒有消費紀錄"}</Empty>;
             return (
               <>
-                <table className="table">
+                <p className="muted small">點一筆訂單可以看完整的商品明細（規格、數量、單價、折扣）。</p>
+                <table className="table table-click">
                   <thead>
                     <tr>
                       <th>時間</th>
@@ -557,11 +564,16 @@ export function Members() {
                   </thead>
                   <tbody>
                     {rows.map((r) => (
-                      <tr key={r.key}>
-                        <td>{new Date(r.at).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}</td>
+                      <Fragment key={r.key}>
+                      <tr onClick={() => setOpenRow(openRow === r.key ? null : r.key)} className={openRow === r.key ? "selected" : ""}>
+                        <td>
+                          <span className="muted">{openRow === r.key ? "▾" : "▸"}</span> {new Date(r.at).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}</td>
                         <td>{r.src === "store" ? <Badge>門市</Badge> : <Badge tone="info">網店</Badge>}</td>
                         <td>{r.no}</td>
-                        <td className="ellipsis">{r.items}</td>
+                        <td className="ellipsis">
+                          <span className="muted small">{r.count} 件 · </span>
+                          {r.items}
+                        </td>
                         <td className="num">{money(r.total)}</td>
                         <td className="num points-cell">
                           {r.earned > 0 && <span className="ok">+{r.earned}</span>}
@@ -571,6 +583,12 @@ export function Members() {
                         </td>
                         <td>{r.status}</td>
                       </tr>
+                      {openRow === r.key && (
+                        <tr className="row-detail">
+                          <td colSpan={7}>{r.store ? <StoreLines o={r.store} /> : r.online ? <OnlineLines o={r.online} /> : null}</td>
+                        </tr>
+                      )}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>
@@ -583,6 +601,112 @@ export function Members() {
       {tagEdit && shopper && <MemberTagEditor shopperId={shopper.id} name={shopper.name || shopper.mobile} onClose={() => setTagEdit(false)} />}
       {showCard && shopper && <MemberCardDialog shopperId={shopper.id} name={shopper.name || shopper.mobile} onClose={() => setShowCard(false)} />}
       {picking && <MemberPicker current={null} onClose={() => setPicking(false)} onPick={setShopper} />}
+    </div>
+  );
+}
+
+/** 會員消費紀錄展開：門市單完整商品明細 */
+function StoreLines({ o }: { o: PosOrder }) {
+  const disc: [string, number][] = [
+    ...(o.promotions ?? []).map((p) => [`促銷：${p.name}`, p.discount] as [string, number]),
+    [`會員折扣${o.memberTier ? `（${o.memberTier}）` : ""}`, o.memberDiscount ?? 0],
+    [`整單折扣${o.orderDiscountPct ? `（${pctToZhe(o.orderDiscountPct)} 折）` : ""}`, o.orderDiscount],
+    ["折讓", o.allowance],
+    ["購物金折抵", o.rewardDiscount],
+  ];
+  return (
+    <div className="order-lines">
+      <table className="table table-compact">
+        <thead>
+          <tr>
+            <th>商品</th>
+            <th>規格</th>
+            <th className="num">數量</th>
+            <th className="num">單價</th>
+            <th className="num">小計</th>
+          </tr>
+        </thead>
+        <tbody>
+          {o.lines.map((l, i) => (
+            <tr key={i}>
+              <td>
+                {l.productTitle}
+                {l.sku && <small className="muted"> · {l.sku}</small>}
+                {l.discountPct > 0 && <span className="tag">{pctToZhe(l.discountPct)} 折</span>}
+                {(l.promoLabels ?? []).map((n) => (
+                  <span key={n} className="tag tag-promo">
+                    {n}
+                  </span>
+                ))}
+                {l.refundedQty > 0 && <span className="tag tag-warn">已退 {l.refundedQty}</span>}
+                {l.note && <div className="muted small">📝 {l.note}</div>}
+              </td>
+              <td>{l.options || "—"}</td>
+              <td className="num">{l.qty}</td>
+              <td className="num">
+                {money(l.unitPrice)}
+                {l.listPrice > l.unitPrice && <small className="muted d-block strike">{money(l.listPrice)}</small>}
+              </td>
+              <td className="num">{money(l.total)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="small">
+        商品合計 {money(o.subtotal)}
+        {disc
+          .filter(([, n]) => n > 0)
+          .map(([k, n]) => (
+            <span key={k}>　{k} −{money(n)}</span>
+          ))}
+        {o.serviceFee > 0 && <span>　服務費 +{money(o.serviceFee)}</span>}
+        　<strong>實付 {money(o.total)}</strong>
+      </div>
+      <div className="muted small">
+        付款：{o.payments.map((p) => `${PAY_NAME[p.method] ?? p.method} ${money(p.amount)}`).join("、") || "—"}　收銀：{o.cashierName}
+        {o.note && `　備註：${o.note}`}
+      </div>
+    </div>
+  );
+}
+
+/** 會員消費紀錄展開：網店單完整商品明細（規格用 variantId 對本地商品） */
+function OnlineLines({ o }: { o: OnlineOrder }) {
+  const { byId } = useData();
+  if (!o.lines) return <div className="small">{o.items.join("、")}<div className="muted small">（後台更新後才會顯示規格、單價）</div></div>;
+  return (
+    <div className="order-lines">
+      <table className="table table-compact">
+        <thead>
+          <tr>
+            <th>商品</th>
+            <th>規格</th>
+            <th className="num">數量</th>
+            <th className="num">單價</th>
+            <th className="num">小計</th>
+          </tr>
+        </thead>
+        <tbody>
+          {o.lines.map((l, i) => {
+            const v = l.variantId ? byId.get(l.variantId) : undefined;
+            return (
+              <tr key={i}>
+                <td>
+                  {l.title}
+                  {v?.sku && <small className="muted"> · {v.sku}</small>}
+                </td>
+                <td>{v?.options || "—"}</td>
+                <td className="num">{l.qty}</td>
+                <td className="num">{money(l.unitPrice)}</td>
+                <td className="num">{money(l.total)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="small">
+        <strong>訂單金額 {money(o.total)}</strong>（含運費、已扣網店折扣）{o.pointsUsed > 0 && `　購物金折抵 ${o.pointsUsed}`}
+      </div>
     </div>
   );
 }

@@ -1120,6 +1120,8 @@ export const shopperOnlineOrders = onCall({ ...opts, timeoutSeconds: 60 }, async
       total: o.totalPrice,
       pointsUsed: Math.round(o.rewardPointUsed ?? 0),
       items: (o.lineItems ?? []).map((l) => `${l.title}${l.quantity > 1 ? ` ×${l.quantity}` : ""}`),
+      // 完整商品明細（會員頁點開訂單看）：規格由前端用 variantId 對本地商品
+      lines: (o.lineItems ?? []).map((l) => ({ title: l.title, qty: l.quantity, unitPrice: l.unitPrice, total: l.totalPrice, variantId: l.variant?.id ?? null })),
     }))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return { orders, more: page.pageInfo.hasNextPage };

@@ -83,7 +83,7 @@ interface Report {
   };
 }
 
-type Tab = "revenue" | "products" | "stock" | "members" | "payments" | "staff" | "profit" | "audit";
+type Tab = "simple" | "revenue" | "products" | "stock" | "members" | "payments" | "staff" | "profit" | "audit";
 const WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"];
 const pct = (n: number | null | undefined) => (n == null ? "—" : `${(n * 100).toFixed(1)}%`);
 
@@ -143,6 +143,7 @@ export function Reports() {
     ["staff", "員工業績"],
     ...(isOwner ? ([["profit", "損益"]] as [Tab, string][]) : []),
     ["audit", "操作紀錄"],
+    ["simple", "簡易報表"],
   ];
 
   return (
@@ -156,7 +157,7 @@ export function Reports() {
           </div>
         </div>
       </div>
-      <div className="filters">
+      <div className="filters no-print">
         <select
           value={preset}
           onChange={(e) => {
@@ -190,7 +191,7 @@ export function Reports() {
           <input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} /> 含網店銷量
         </label>
       </div>
-      <div className="chips">
+      <div className="chips no-print">
         {tabs.map(([k, l]) => (
           <button key={k} className={`chip ${tab === k ? "active" : ""}`} onClick={() => setTab(k)}>
             {l}
@@ -207,6 +208,7 @@ export function Reports() {
       ) : !r ? null : (
         <>
           {r.online.error && <div className="notice notice-warn">網店訂單讀取失敗，網店數字不完整：{r.online.error}</div>}
+          {tab === "simple" && <SimpleTab r={r} />}
           {tab === "revenue" && <RevenueTab r={r} />}
           {tab === "products" && <ProductsTab r={r} />}
           {tab === "members" && <MembersTab r={r} />}
@@ -242,6 +244,117 @@ function Section({ title, onExport, children }: { title: string; onExport?: () =
       </div>
       {children}
     </section>
+  );
+}
+
+/** 簡易報表：只有總數、每日合計、付款方式、熱賣前 10 名；不列完整的每筆／每款銷售明細，可印出或匯出給別人看 */
+function SimpleTab({ r }: { r: Report }) {
+  const v = r.revenue;
+  const on = r.online;
+  const top = [...r.products].sort((a, b) => b.total - a.total || b.sales - a.sales).slice(0, 10);
+  const dayTotal = (x: Report["daily"][number]) => x.sales - x.refunds + (on.included ? x.onlineSales : 0);
+  const payments = r.payments.filter((p) => p.net || p.count);
+  const exportCsv = () =>
+    downloadCsv(`簡易報表_${r.from}_${r.to}.csv`, [
+      ["期間", `${r.from} ～ ${r.to}`],
+      ["總營收（門市＋網店）", r.combined.sales],
+      ["總筆數", r.combined.orders],
+      ["門市淨營收", v.net],
+      ["門市筆數", v.orders],
+      ["門市客單價", v.avgTicket],
+      ["門市售出件數", v.items],
+      ["網店營收", on.included ? on.sales : "未統計"],
+      ["網店筆數", on.included ? on.orders : "未統計"],
+      [],
+      ["日期", "合計"],
+      ...r.daily.map((x) => [x.date, dayTotal(x)]),
+      [],
+      ["付款方式", "淨額", "筆數"],
+      ...payments.map((p) => [PAY_NAME[p.method] ?? p.method, p.net, p.count]),
+      [],
+      ["熱賣前 10 名", "件數"],
+      ...top.map((p, i) => [`${i + 1}. ${p.title}`, p.total]),
+    ]);
+  return (
+    <>
+      <div className="row-between no-print">
+        <p className="muted small">只有總數與前 10 名，不含完整銷售明細；要看每款、每筆請切到其他分頁。</p>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn btn-sm" onClick={() => window.print()}>
+            列印
+          </button>
+          <button className="btn btn-sm" onClick={exportCsv}>
+            匯出 Excel
+          </button>
+        </div>
+      </div>
+      <h2>
+        {r.from === r.to ? r.from : `${r.from} ～ ${r.to}`}
+      </h2>
+      <div className="kpis kpis-split">
+        <Kpi label="總營收（門市＋網店）" value={money(r.combined.sales)} hint={`${num(r.combined.orders)} 筆`} />
+        <Kpi label="門市淨營收" value={money(v.net)} hint={`${num(v.orders)} 筆 · 客單價 ${money(v.avgTicket)}`} />
+        <Kpi label="網店營收" value={on.included ? money(on.sales) : "—"} hint={on.included ? `${num(on.orders)} 筆` : "勾選「含網店銷量」才會統計"} />
+        <Kpi label="門市售出件數" value={num(v.items)} />
+      </div>
+      <div className="two-col">
+        <Section title="每日合計">
+          {r.daily.length === 0 ? (
+            <Empty>這段期間沒有交易</Empty>
+          ) : (
+            <table className="table table-compact">
+              <tbody>
+                {r.daily.map((x) => (
+                  <tr key={x.date}>
+                    <td>
+                      {x.date}（{WEEKDAY[new Date(`${x.date}T12:00:00+08:00`).getUTCDay()]}）
+                    </td>
+                    <td className="num strong">{money(dayTotal(x))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Section>
+        <div>
+          <Section title="付款方式（門市）">
+            {payments.length === 0 ? (
+              <Empty>沒有收款</Empty>
+            ) : (
+              <table className="table table-compact">
+                <tbody>
+                  {payments.map((p) => (
+                    <tr key={p.method}>
+                      <td>{PAY_NAME[p.method] ?? p.method}</td>
+                      <td className="num">{p.count} 筆</td>
+                      <td className="num strong">{money(p.net)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Section>
+          <Section title="熱賣前 10 名">
+            {top.length === 0 ? (
+              <Empty>沒有賣出商品</Empty>
+            ) : (
+              <table className="table table-compact">
+                <tbody>
+                  {top.map((p, i) => (
+                    <tr key={p.productId}>
+                      <td>
+                        {i + 1}. {p.title}
+                      </td>
+                      <td className="num">{num(p.total)} 件</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Section>
+        </div>
+      </div>
+    </>
   );
 }
 

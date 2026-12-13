@@ -154,6 +154,7 @@ export function ProductInfo({ productId, onClose, stockOf }: { productId: string
                 <span key={v.id} className={`pinfo-chip ${n <= 0 ? "out" : ""}`}>
                   {v.options || "單一規格"}
                   <b>{n <= 0 ? "缺貨" : `${n} 件`}</b>
+                  {v.location && <small>📍{v.location}</small>}
                 </span>
               );
             })}

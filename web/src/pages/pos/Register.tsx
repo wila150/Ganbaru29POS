@@ -314,6 +314,8 @@ export function Register() {
           const v = vs[0];
           const stock = vs.reduce((s, x) => s + (multi && locationId ? locStock.get(x.id)?.[locationId] ?? 0 : x.shopStock ?? 0), 0);
           const img = v.thumbUrl || v.imageUrl;
+          // 儲位：同款不同格時顯示第一格＋「…」，完整的在選規格視窗
+          const locs = [...new Set(vs.map((x) => x.location).filter(Boolean))].sort() as string[];
           return (
             <button key={v.productId} className="product-card" onClick={() => onProductRef.current(vs)}>
               <span
@@ -327,7 +329,10 @@ export function Register() {
               >
                 i
               </span>
-              <div className="product-img">{img ? <img src={img} alt="" loading="lazy" decoding="async" /> : <span>{v.productTitle.slice(0, 6)}</span>}</div>
+              <div className="product-img">
+                {img ? <img src={img} alt="" loading="lazy" decoding="async" /> : <span>{v.productTitle.slice(0, 6)}</span>}
+                {locs.length > 0 && <span className="loc-corner" title={`儲位 ${locs.join("、")}`}>📍{locs[0]}{locs.length > 1 && "…"}</span>}
+              </div>
               <div className="product-name">{v.productTitle}</div>
               {v.productStatus === "NOT_LISTED" && <span className="off-badge">官網下架</span>}
               <div className="product-meta">
@@ -469,6 +474,7 @@ export function Register() {
                       <span key={n} className="tag tag-promo">{n}</span>
                     ))}
                     {over && <span className="tag tag-warn">庫存不足</span>}
+                    {v?.location && <span className="tag">📍{v.location}</span>}
                   </div>
                   {l.note ? (
                     <button className="cl-note" onClick={(e) => (e.stopPropagation(), setNoteFor(l))}>

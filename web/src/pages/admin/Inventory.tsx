@@ -66,6 +66,7 @@ export function Inventory() {
   const [sort, setSort] = useState<Sort>("name");
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<Variant | null>(null);
+  const [byLoc, setByLoc] = useState(false);
   const { busy, run } = useAction();
   const expiryDays = settings.expiryDays ?? 30;
   const slowRule: SlowRule = { ...DEFAULT_SLOW, ...(settings.slowRule ?? {}) };
@@ -127,8 +128,11 @@ export function Inventory() {
           </button>
         )}
       </div>
-      <div className="filters">
+      <div className="filters no-print">
         <input className="search grow" placeholder="搜尋名稱、商品編號、條碼、儲位" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: "1 1 260px", marginBottom: 0 }} />
+        <button className={`btn ${byLoc ? "btn-primary" : ""}`} onClick={() => setByLoc(!byLoc)} title="依存放位置分區列出，新員工找貨用">
+          📍 依儲位分類
+        </button>
         <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="排序">
           {SORTS.map((x) => (
             <option key={x.key} value={x.key}>
@@ -137,7 +141,7 @@ export function Inventory() {
           ))}
         </select>
       </div>
-      <div className="chips">
+      <div className="chips no-print">
         {FILTERS.map((f) => (
           <button key={f.key} className={`chip ${filter === f.key ? "active" : ""}`} onClick={() => setFilter(f.key)}>
             {f.key === "slow" ? `滯銷（${slowRule.days} 天沒賣）` : f.key === "hot" ? `🔥 熱銷（30 天賣 ≥ ${hotMin}）` : f.label} <span className="chip-count">{counts[f.key]}</span>
@@ -152,6 +156,8 @@ export function Inventory() {
       {slowEdit && <SlowRuleEditor rule={slowRule} hotMin={hotMin} onClose={() => setSlowEdit(false)} />}
       {rows.length === 0 ? (
         <Empty>沒有符合的商品</Empty>
+      ) : byLoc ? (
+        <LocationView rows={rows} onOpen={setOpen} />
       ) : (
         <div className="table-wrap">
           <table className="table table-click">
@@ -220,6 +226,127 @@ export function Inventory() {
   );
 }
 
+/** 儲位的「區」：A1-03 → A、倉庫B-3 → 倉庫B；沒有英文字母開頭就用整個儲位 */
+function zoneOf(loc: string) {
+  const m = loc.match(/^[^\d\-_\s]+/);
+  return m ? m[0] : loc;
+}
+const natural = (a: string, b: string) => a.localeCompare(b, "zh-Hant", { numeric: true });
+
+/** 依儲位分類：區 → 儲位 → 商品（各規格與庫存），讓新員工一看就知道貨放哪；可列印貼在倉庫 */
+function LocationView({ rows, onOpen }: { rows: Variant[]; onOpen: (v: Variant) => void }) {
+  const zones = useMemo(() => {
+    const z = new Map<string, Map<string, Map<string, Variant[]>>>();
+    for (const v of rows) {
+      const loc = v.location?.trim() || "";
+      const zone = loc ? zoneOf(loc) : "";
+      if (!z.has(zone)) z.set(zone, new Map());
+      const locs = z.get(zone)!;
+      if (!locs.has(loc)) locs.set(loc, new Map());
+      const prods = locs.get(loc)!;
+      prods.set(v.productId, [...(prods.get(v.productId) ?? []), v]);
+    }
+    // 未設定的放最後
+    return [...z].sort(([a], [b]) => (!a ? 1 : !b ? -1 : natural(a, b)));
+  }, [rows]);
+  const unset = rows.filter((v) => !v.location?.trim()).length;
+  return (
+    <div className="loc-view">
+      <div className="row-between no-print">
+        <p className="muted small">
+          共 {zones.filter(([z]) => z).length} 區；點商品可看詳情、設定儲位。{unset > 0 && <span className="error">還有 {unset} 個規格沒設定儲位。</span>}
+        </p>
+        <button className="btn btn-sm" onClick={() => window.print()}>
+          列印
+        </button>
+      </div>
+      <div className="chips no-print">
+        {zones.map(([z, locs]) => (
+          <a key={z || "-"} className="chip" href={`#zone-${z || "unset"}`}>
+            {z ? `${z} 區` : "未設定"} <span className="chip-count">{[...locs.values()].reduce((s, p) => s + p.size, 0)}</span>
+          </a>
+        ))}
+      </div>
+      {zones.map(([z, locs]) => (
+        <section key={z || "-"} id={`zone-${z || "unset"}`} className="loc-zone">
+          <h2>{z ? `📍 ${z} 區` : "⚠️ 未設定儲位"}</h2>
+          {[...locs].sort(([a], [b]) => natural(a, b)).map(([loc, prods]) => (
+            <div key={loc || "-"} className="loc-spot">
+              {loc && <div className="loc-spot-name">{loc}</div>}
+              <ul>
+                {[...prods.values()]
+                  .sort((a, b) => a[0].productTitle.localeCompare(b[0].productTitle, "zh-Hant"))
+                  .map((vs) => {
+                    const sorted = [...vs].sort((a, b) => a.variantIndex - b.variantIndex);
+                    const img = sorted[0].thumbUrl || sorted[0].imageUrl;
+                    return (
+                      <li key={sorted[0].productId} onClick={() => onOpen(sorted[0])}>
+                        {img ? <img src={img} alt="" loading="lazy" /> : <span className="loc-noimg" />}
+                        <div>
+                          <div className="strong">{sorted[0].productTitle}</div>
+                          <div className="small">
+                            {sorted.map((v) => (
+                              <span key={v.id} className={`loc-opt ${(v.shopStock ?? 0) <= 0 ? "out" : ""}`}>
+                                {v.options || "單一規格"} <b>{v.shopStock ?? "—"}</b>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** 庫存頁直接設定儲位（存放位置），POS 商品圖會顯示 📍；店長以上可改 */
+function LocationEdit({ v, siblings }: { v: Variant; siblings: Variant[] }) {
+  const { profile } = useAuth();
+  const canEdit = atLeast(profile?.role, "manager");
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(v.location ?? "");
+  const [all, setAll] = useState(false);
+  const { busy, run } = useAction();
+  if (!editing)
+    return (
+      <>
+        {v.location || <span className="muted">未設定</span>}{" "}
+        {canEdit && (
+          <button className="link-btn small" onClick={() => (setVal(v.location ?? ""), setAll(false), setEditing(true))}>
+            {v.location ? "修改" : "設定存放位置"}
+          </button>
+        )}
+      </>
+    );
+  const save = () =>
+    run(async () => {
+      const location = val.trim();
+      await call("updateVariantMeta", all ? { variantIds: siblings.map((x) => x.id), patch: { location } } : { variantId: v.id, patch: { location } });
+      setEditing(false);
+    }, "儲位已儲存");
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+      <input autoFocus value={val} maxLength={40} placeholder="例如 A1、倉庫B-3" onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !busy && save()} style={{ width: 160 }} />
+      {siblings.length > 1 && (
+        <label className="check small">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> 同款 {siblings.length} 個規格一起設
+        </label>
+      )}
+      <button className="btn btn-sm btn-primary" disabled={busy} onClick={save}>
+        儲存
+      </button>
+      <button className="btn btn-sm" disabled={busy} onClick={() => setEditing(false)}>
+        取消
+      </button>
+    </div>
+  );
+}
+
 export function VariantDetail({ variant, onClose }: { variant: Variant; onClose: () => void }) {
   const { byId, settings, variants, locStock } = useData();
   const { multi, locations } = useDeviceLocation();
@@ -250,7 +377,9 @@ export function VariantDetail({ variant, onClose }: { variant: Variant; onClose:
             {v.shopStock ?? "—"} <small className="muted">（{fmtTime(v.shopStockAt)}）</small>
           </dd>
           <dt>儲位</dt>
-          <dd>{v.location || "未設定"}</dd>
+          <dd>
+            <LocationEdit v={v} siblings={siblings} />
+          </dd>
           <dt>安全庫存</dt>
           <dd>{v.safety || "未設定"}</dd>
           <dt>近 30 天銷量</dt>

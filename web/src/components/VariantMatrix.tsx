@@ -67,11 +67,13 @@ export function VariantMatrix({ variants, onPick, currentId, stockOf }: { varian
           </tbody>
         </table>
         <p className="muted small">數字 = meepShop 庫存；紅色缺貨、黃色低於安全庫存</p>
+        <LocationSummary variants={sorted} />
       </div>
     );
   }
 
   return (
+    <>
     <div className="variant-pick">
       {sorted.map((v) =>
         onPick ? (
@@ -79,15 +81,41 @@ export function VariantMatrix({ variants, onPick, currentId, stockOf }: { varian
             <span>{v.options || "單一規格"}</span>
             <small>
               {money(v.price)} · 剩 {stock(v)}
+              {v.location && ` · 📍${v.location}`}
             </small>
           </button>
         ) : (
           <div key={v.id} className={`variant-chip ${stock(v) <= 0 ? "out" : ""} ${v.id === currentId ? "current" : ""}`}>
             <span>{v.options || "單一規格"}</span>
-            <small>剩 {stock(v)}</small>
+            <small>
+              剩 {stock(v)}
+              {v.location && ` · 📍${v.location}`}
+            </small>
           </div>
         )
       )}
+    </div>
+    </>
+  );
+}
+
+/** 儲位（貨放在哪）：全部同一格只寫一次；不同格就依儲位列出是哪些規格 */
+export function LocationSummary({ variants }: { variants: Variant[] }) {
+  const groups = new Map<string, string[]>();
+  for (const v of variants) {
+    const k = v.location || "";
+    groups.set(k, [...(groups.get(k) ?? []), v.options || "單一規格"]);
+  }
+  if (!variants.some((v) => v.location)) return <p className="muted small">📍 儲位：未設定</p>;
+  if (groups.size === 1) return <p className="loc-summary">📍 儲位：<strong>{variants[0].location}</strong></p>;
+  return (
+    <div className="loc-summary">
+      📍 儲位：
+      {[...groups].map(([k, opts]) => (
+        <div key={k || "-"}>
+          <strong>{k || "未設定"}</strong> <span className="muted small">{opts.join("、")}</span>
+        </div>
+      ))}
     </div>
   );
 }

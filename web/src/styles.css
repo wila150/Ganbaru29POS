@@ -1040,3 +1040,23 @@ span.tier-switch { cursor: default; }
 .rm-ver { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border, #eee); }
 .rm-ver b { flex: 1; }
 .rm-move { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.loc-summary { margin: 8px 0 0; font-size: 14px; }
+.loc-summary > div { margin: 2px 0 0 1em; }
+.product-img { position: relative; }
+.loc-corner { position: absolute; left: 4px; bottom: 4px; background: rgba(17, 24, 39, 0.8); color: #fff; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 6px; max-width: calc(100% - 8px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pinfo-chip small { color: var(--muted); }
+/* 庫存：依儲位分類 */
+.loc-zone { margin-top: 16px; }
+.loc-spot { border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; overflow: hidden; break-inside: avoid; }
+.loc-spot-name { background: var(--surface-2); font-weight: 700; padding: 6px 12px; font-size: 15px; }
+.loc-spot ul { list-style: none; margin: 0; padding: 0; }
+.loc-spot li { display: flex; gap: 10px; align-items: center; padding: 6px 12px; border-top: 1px solid var(--border); cursor: pointer; }
+.loc-spot li:first-child { border-top: 0; }
+.loc-spot li:hover { background: var(--surface-2); }
+.loc-spot img, .loc-noimg { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; background: var(--surface-2); flex: none; }
+.loc-opt { display: inline-block; margin: 2px 8px 0 0; color: var(--muted); }
+.loc-opt b { color: var(--text, inherit); }
+.loc-opt.out { opacity: 0.5; text-decoration: line-through; }
+.order-lines { padding: 4px 0; }
+.order-lines .table { background: var(--surface); margin-bottom: 6px; }
+.strike { text-decoration: line-through; }
