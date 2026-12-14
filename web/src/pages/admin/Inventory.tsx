@@ -275,6 +275,16 @@ function BulkLocation({ onClose }: { onClose: () => void }) {
   }, [variants]);
 
   const target = (custom.trim() || bin).slice(0, 40);
+  const [delOpen, setDelOpen] = useState(false);
+  const [delTyped, setDelTyped] = useState("");
+  const binVariantIds = useMemo(() => variants.filter((v) => v.location?.trim() === bin).map((v) => v.id), [variants, bin]);
+  const removeBin = () =>
+    run(async () => {
+      for (let i = 0; i < binVariantIds.length; i += 500) await call("updateVariantMeta", { variantIds: binVariantIds.slice(i, i + 500), patch: { location: "" } });
+      setDelOpen(false);
+      setDelTyped("");
+      if (!DEFAULT_BINS.includes(bin)) setBin("A1");
+    }, `已刪除儲位 ${bin}，裡面的商品改回未設定`);
   const shown = products.slice(0, 300);
   const toggle = (id: string) =>
     setPicked((s) => {
@@ -324,12 +334,35 @@ function BulkLocation({ onClose }: { onClose: () => void }) {
       <p className="muted small">① 點選儲位 ② 勾商品（整款所有規格一起放）③ 按「放到」。存完可以換下一個儲位繼續勾。</p>
       <div className="chips">
         {bins.map((b) => (
-          <button key={b} className={`chip ${!custom.trim() && bin === b ? "active" : ""}`} onClick={() => (setBin(b), setCustom(""))}>
+          <button key={b} className={`chip ${!custom.trim() && bin === b ? "active" : ""}`} onClick={() => (setBin(b), setCustom(""), setDelOpen(false))}>
             📍 {b} <span className="chip-count">{binCount.get(b) ?? 0}</span>
           </button>
         ))}
         <input value={custom} maxLength={40} placeholder="＋新增儲位（例如 B1）" onChange={(e) => setCustom(e.target.value)} style={{ width: 170 }} />
       </div>
+      {!custom.trim() && (binCount.get(bin) ?? 0) > 0 && !delOpen && (
+        <button className="link-btn small error" onClick={() => (setDelTyped(""), setDelOpen(true))}>
+          🗑 刪除儲位 {bin}
+        </button>
+      )}
+      {delOpen && !custom.trim() && (
+        <div className="card" style={{ border: "1px solid var(--bad, #dc2626)", padding: 12, margin: "8px 0" }}>
+          <div className="strong error">刪除儲位「{bin}」？</div>
+          <p className="small" style={{ margin: "6px 0" }}>
+            裡面 {binCount.get(bin) ?? 0} 款商品（{binVariantIds.length} 個規格）會改回「未設定」，商品和庫存<b>不會</b>被刪除。
+            {DEFAULT_BINS.includes(bin) && ` ${bin} 是預設儲位，清空後按鈕還會留著（數量變 0）。`}
+          </p>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <input autoFocus value={delTyped} placeholder={`請輸入 ${bin} 確認`} onChange={(e) => setDelTyped(e.target.value)} style={{ width: 160 }} />
+            <button className="btn btn-sm btn-danger" disabled={busy || delTyped.trim() !== bin} onClick={removeBin}>
+              {busy ? "刪除中…" : "確定刪除"}
+            </button>
+            <button className="btn btn-sm" disabled={busy} onClick={() => setDelOpen(false)}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
       {custom.trim() && !bins.includes(custom.trim()) && (
         <p className="small" style={{ margin: "4px 0 0" }}>
           新儲位「{custom.trim()}」：勾商品後按「放到 {custom.trim()}」就建立好了，之後會出現在上面的按鈕列。
