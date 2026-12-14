@@ -328,8 +328,13 @@ function BulkLocation({ onClose }: { onClose: () => void }) {
             📍 {b} <span className="chip-count">{binCount.get(b) ?? 0}</span>
           </button>
         ))}
-        <input value={custom} maxLength={40} placeholder="其他儲位（例如 B1）" onChange={(e) => setCustom(e.target.value)} style={{ width: 150 }} />
+        <input value={custom} maxLength={40} placeholder="＋新增儲位（例如 B1）" onChange={(e) => setCustom(e.target.value)} style={{ width: 170 }} />
       </div>
+      {custom.trim() && !bins.includes(custom.trim()) && (
+        <p className="small" style={{ margin: "4px 0 0" }}>
+          新儲位「{custom.trim()}」：勾商品後按「放到 {custom.trim()}」就建立好了，之後會出現在上面的按鈕列。
+        </p>
+      )}
       <div className="filters">
         <input className="search grow" placeholder="搜尋名稱、商品編號、條碼" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: "1 1 220px", marginBottom: 0 }} />
         <label className="check small">
