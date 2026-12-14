@@ -1065,3 +1065,5 @@ span.tier-switch { cursor: default; }
 .bulk-loc-list li { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border, #eee); cursor: pointer; }
 .bulk-loc-list li.on { background: var(--surface-2); }
 .bulk-loc-list img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; flex: none; }
+.bulk-loc-adv { margin-top: 16px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.bulk-loc-adv summary { cursor: pointer; }
