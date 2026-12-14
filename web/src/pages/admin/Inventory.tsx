@@ -67,6 +67,7 @@ export function Inventory() {
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<Variant | null>(null);
   const [byLoc, setByLoc] = useState(false);
+  const [bulkLoc, setBulkLoc] = useState(false);
   const { busy, run } = useAction();
   const expiryDays = settings.expiryDays ?? 30;
   const slowRule: SlowRule = { ...DEFAULT_SLOW, ...(settings.slowRule ?? {}) };
@@ -133,6 +134,11 @@ export function Inventory() {
         <button className={`btn ${byLoc ? "btn-primary" : ""}`} onClick={() => setByLoc(!byLoc)} title="依存放位置分區列出，新員工找貨用">
           📍 依儲位分類
         </button>
+        {atLeast(profile?.role, "manager") && (
+          <button className="btn" onClick={() => setBulkLoc(true)} title="一次勾選多個商品放到同一個儲位">
+            📦 批次分配儲位
+          </button>
+        )}
         <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="排序">
           {SORTS.map((x) => (
             <option key={x.key} value={x.key}>
@@ -222,7 +228,135 @@ export function Inventory() {
         </div>
       )}
       {open && <VariantDetail variant={open} onClose={() => setOpen(null)} />}
+      {bulkLoc && <BulkLocation onClose={() => setBulkLoc(false)} />}
     </div>
+  );
+}
+
+/** 預設儲位 A1～A10；已在用的其他儲位也會列出 */
+const DEFAULT_BINS = Array.from({ length: 10 }, (_, i) => `A${i + 1}`);
+
+/** 批次分配儲位：選一個儲位 → 勾多個商品（整款所有規格）→ 一次存 */
+function BulkLocation({ onClose }: { onClose: () => void }) {
+  const { variants } = useData();
+  const [bin, setBin] = useState("A1");
+  const [custom, setCustom] = useState("");
+  const [q, setQ] = useState("");
+  const [onlyUnset, setOnlyUnset] = useState(true);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const { busy, run } = useAction();
+
+  const products = useMemo(() => {
+    const m = new Map<string, Variant[]>();
+    for (const v of searchVariants(variants, q)) m.set(v.productId, [...(m.get(v.productId) ?? []), v]);
+    return [...m.values()]
+      .map((vs) => {
+        const locs = [...new Set(vs.map((v) => v.location?.trim() || ""))];
+        return { id: vs[0].productId, title: vs[0].productTitle, img: vs[0].thumbUrl || vs[0].imageUrl, ids: vs.map((v) => v.id), locs };
+      })
+      .filter((p) => !onlyUnset || p.locs.includes(""))
+      .sort((a, b) => a.title.localeCompare(b.title, "zh-Hant"));
+  }, [variants, q, onlyUnset]);
+
+  const bins = useMemo(() => {
+    const used = new Set(variants.map((v) => v.location?.trim()).filter(Boolean) as string[]);
+    return [...new Set([...DEFAULT_BINS, ...used])].sort(natural);
+  }, [variants]);
+  const binCount = useMemo(() => {
+    const c = new Map<string, number>();
+    const seen = new Set<string>();
+    for (const v of variants) {
+      const l = v.location?.trim();
+      if (!l || seen.has(`${v.productId}|${l}`)) continue;
+      seen.add(`${v.productId}|${l}`);
+      c.set(l, (c.get(l) ?? 0) + 1);
+    }
+    return c;
+  }, [variants]);
+
+  const target = (custom.trim() || bin).slice(0, 40);
+  const shown = products.slice(0, 300);
+  const toggle = (id: string) =>
+    setPicked((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const allShown = shown.length > 0 && shown.every((p) => picked.has(p.id));
+  const toggleAll = () =>
+    setPicked((s) => {
+      const n = new Set(s);
+      shown.forEach((p) => (allShown ? n.delete(p.id) : n.add(p.id)));
+      return n;
+    });
+  const pickedIds = useMemo(() => {
+    const byP = new Map<string, string[]>();
+    for (const v of variants) if (picked.has(v.productId)) byP.set(v.productId, [...(byP.get(v.productId) ?? []), v.id]);
+    return [...byP.values()].flat();
+  }, [variants, picked]);
+
+  const save = () =>
+    run(async () => {
+      for (let i = 0; i < pickedIds.length; i += 500) await call("updateVariantMeta", { variantIds: pickedIds.slice(i, i + 500), patch: { location: target } });
+      setPicked(new Set());
+    }, `已把 ${picked.size} 款商品放到 ${target}`);
+
+  return (
+    <Modal
+      title="📦 批次分配儲位"
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <span className="muted small grow">
+            已勾 {picked.size} 款（{pickedIds.length} 個規格）
+          </span>
+          <button className="btn" onClick={onClose}>
+            關閉
+          </button>
+          <button className="btn btn-primary" disabled={busy || !picked.size || !target} onClick={save}>
+            {busy ? "儲存中…" : `放到 ${target}`}
+          </button>
+        </>
+      }
+    >
+      <p className="muted small">① 點選儲位 ② 勾商品（整款所有規格一起放）③ 按「放到」。存完可以換下一個儲位繼續勾。</p>
+      <div className="chips">
+        {bins.map((b) => (
+          <button key={b} className={`chip ${!custom.trim() && bin === b ? "active" : ""}`} onClick={() => (setBin(b), setCustom(""))}>
+            📍 {b} <span className="chip-count">{binCount.get(b) ?? 0}</span>
+          </button>
+        ))}
+        <input value={custom} maxLength={40} placeholder="其他儲位（例如 B1）" onChange={(e) => setCustom(e.target.value)} style={{ width: 150 }} />
+      </div>
+      <div className="filters">
+        <input className="search grow" placeholder="搜尋名稱、商品編號、條碼" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: "1 1 220px", marginBottom: 0 }} />
+        <label className="check small">
+          <input type="checkbox" checked={onlyUnset} onChange={(e) => setOnlyUnset(e.target.checked)} /> 只顯示還沒設儲位的
+        </label>
+        <button className="btn btn-sm" onClick={toggleAll} disabled={!shown.length}>
+          {allShown ? "取消全選" : `全選這 ${shown.length} 款`}
+        </button>
+      </div>
+      {shown.length === 0 ? (
+        <Empty>{onlyUnset ? "沒有未設定儲位的商品" : "沒有符合的商品"}</Empty>
+      ) : (
+        <ul className="bulk-loc-list">
+          {shown.map((p) => (
+            <li key={p.id} className={picked.has(p.id) ? "on" : ""} onClick={() => toggle(p.id)}>
+              <input type="checkbox" readOnly checked={picked.has(p.id)} />
+              {p.img ? <img src={p.img} alt="" loading="lazy" /> : <span className="loc-noimg" />}
+              <div className="grow">
+                <div>{p.title}</div>
+                <small className="muted">{p.locs.filter(Boolean).length ? `目前：${p.locs.filter(Boolean).join("、")}` : "未設定"}</small>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {products.length > 300 && <p className="muted center small">只顯示前 300 款，請用搜尋縮小範圍</p>}
+    </Modal>
   );
 }
 
