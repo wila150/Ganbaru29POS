@@ -277,6 +277,23 @@ function BulkLocation({ onClose }: { onClose: () => void }) {
   const target = (custom.trim() || bin).slice(0, 40);
   const [delOpen, setDelOpen] = useState(false);
   const [delTyped, setDelTyped] = useState("");
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearTyped, setClearTyped] = useState("");
+  const allSet = useMemo(() => variants.filter((v) => v.location?.trim()), [variants]);
+  const clearAll = () =>
+    run(async () => {
+      // 先下載備份（商品、規格、原本儲位），萬一要還原
+      const csv = "\ufeff規格ID,商品,規格,儲位\n" + allSet.map((v) => [v.id, v.productTitle, v.options || "", v.location].map((x) => `"${String(x).replace(/"/g, '""')}"`).join(",")).join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      a.download = `儲位備份_${todayStr()}.csv`;
+      a.click();
+      const ids = allSet.map((v) => v.id);
+      for (let i = 0; i < ids.length; i += 500) await call("updateVariantMeta", { variantIds: ids.slice(i, i + 500), patch: { location: "" } });
+      setClearOpen(false);
+      setClearTyped("");
+      setBin("A1");
+    }, "已清空全部儲位（備份已下載）");
   const binVariantIds = useMemo(() => variants.filter((v) => v.location?.trim() === bin).map((v) => v.id), [variants, bin]);
   const removeBin = () =>
     run(async () => {
@@ -340,6 +357,28 @@ function BulkLocation({ onClose }: { onClose: () => void }) {
         ))}
         <input value={custom} maxLength={40} placeholder="＋新增儲位（例如 B1）" onChange={(e) => setCustom(e.target.value)} style={{ width: 170 }} />
       </div>
+      {allSet.length > 0 && !clearOpen && (
+        <button className="link-btn small error" style={{ float: "right" }} onClick={() => (setClearTyped(""), setClearOpen(true))}>
+          ⚠️ 清空全部儲位
+        </button>
+      )}
+      {clearOpen && (
+        <div className="card" style={{ border: "1px solid var(--bad, #dc2626)", padding: 12, margin: "8px 0" }}>
+          <div className="strong error">清空全部儲位？</div>
+          <p className="small" style={{ margin: "6px 0" }}>
+            {allSet.length} 個規格的儲位會全部改回「未設定」，可以重新分類。商品和庫存<b>不會</b>被刪除。按下去會先自動下載一份備份（CSV）。
+          </p>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <input autoFocus value={clearTyped} placeholder="請輸入「清空」確認" onChange={(e) => setClearTyped(e.target.value)} style={{ width: 160 }} />
+            <button className="btn btn-sm btn-danger" disabled={busy || clearTyped.trim() !== "清空"} onClick={clearAll}>
+              {busy ? "清空中…" : "確定清空"}
+            </button>
+            <button className="btn btn-sm" disabled={busy} onClick={() => setClearOpen(false)}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
       {!custom.trim() && (binCount.get(bin) ?? 0) > 0 && !delOpen && (
         <button className="link-btn small error" onClick={() => (setDelTyped(""), setDelOpen(true))}>
           🗑 刪除儲位 {bin}
