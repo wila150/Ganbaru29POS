@@ -532,7 +532,9 @@ async function doRefund(
   reason: string,
   isVoid: boolean,
   explicitPayments?: { method: Method; amount: number }[],
-  locationId?: string | null
+  locationId?: string | null,
+  /** 作廢（不退款）：打錯單用。庫存、購物金、發票照退，但不動錢、整單不算營收 */
+  noRefund = false
 ) {
   const ref = db.doc(`posOrders/${orderId}`);
   const settings = await shopSettings();
@@ -544,10 +546,19 @@ async function doRefund(
     assert(o, "找不到這張單", "not-found");
     const done = (o.refunds ?? []).find((r: { id: string }) => r.id === refundId);
     if (done) return { already: true as const, o };
-    const { lines, picked, amount, pointsReturned, pointsReclaimed, allBack } = planRefund(o, wanted);
+    const { lines, picked, amount: planned, pointsReturned, pointsReclaimed, allBack } = planRefund(o, wanted);
+    if (noRefund) {
+      assert(!(o.payments as { method: string; ref?: string }[]).some((p) => p.ref || p.method === "exchange" || ONLINE_METHODS.includes(p.method)), "線上付款、換貨抵用的單只能「整單退款」", "failed-precondition");
+      assert(!(o.refunds ?? []).length, "這張單已經退過貨，請用「整單退款」", "failed-precondition");
+      const shift = o.shiftId ? (await tx.get(db.doc(`shifts/${o.shiftId}`))).data() : undefined;
+      assert(shift && shift.status !== "closed", "這一班已經結班（現金已點收），只能用「整單退款」", "failed-precondition");
+    }
+    const amount = noRefund ? 0 : planned;
 
     let refundPayments: { method: Method; amount: number; ref?: string }[];
-    if (explicitPayments) {
+    if (noRefund) {
+      refundPayments = [];
+    } else if (explicitPayments) {
       refundPayments = explicitPayments;
     } else if (method === "original") {
       // Pay back the original way: card / LINE Pay / transfer first in full, the rest in cash
@@ -576,17 +587,19 @@ async function doRefund(
       pointsReclaimed,
       reason,
       void: isVoid,
+      ...(noRefund ? { noRefund: true } : {}),
     };
     tx.update(ref, {
       lines,
       refunds: FieldValue.arrayUnion(record),
       refundShiftIds: FieldValue.arrayUnion(shiftId),
       status: isVoid ? "void" : allBack ? "refunded" : "partial",
+      ...(noRefund ? { voidNoRefund: true } : {}),
     });
     return { already: false as const, o, record };
   });
   if (plan.already) return { refundId, already: true };
-  await audit(actor, isVoid ? "pos.void" : "pos.refund", { orderId, orderNo: plan.o.orderNo, amount: plan.record.amount, lines: plan.record.lines, reason, payments: plan.record.payments });
+  await audit(actor, noRefund ? "pos.voidNoRefund" : isVoid ? "pos.void" : "pos.refund", { orderId, orderNo: plan.o.orderNo, amount: plan.record.amount, lines: plan.record.lines, reason, payments: plan.record.payments });
 
   const o = plan.o;
   const moveIds: string[] = [];
@@ -644,7 +657,11 @@ export const posRefund = onCall({ ...opts, timeoutSeconds: 120 }, async (req) =>
   return doRefund(actor, str(d.orderId, "訂單", { max: 64 }), str(d.refundId, "退貨 id", { max: 64 }), lines, method, str(d.reason, "原因", { optional: true, max: 200 }), false, undefined, str(d.locationId, "地點", { optional: true, max: 40 }) || null);
 });
 
-/** 作廢：整單退回（加回庫存、退回購物金），用原付款方式退款 */
+/**
+ * 整單退款（data.noRefund 不填）：整單退回（加回庫存、退回購物金），用原付款方式退款。
+ * 作廢（data.noRefund = true）：打錯單用。庫存加回、購物金退回、發票作廢，但不退錢、這張單不算營收；
+ *   之後重新結帳一張正確的單收錢。限那一班還沒結班、人工記帳的付款（線上付款請用整單退款）。
+ */
 export const posVoid = onCall({ ...opts, timeoutSeconds: 120 }, async (req) => {
   const actor = await requireRole(req, "staff");
   await canRefund(actor);
@@ -652,7 +669,74 @@ export const posVoid = onCall({ ...opts, timeoutSeconds: 120 }, async (req) => {
   const o = (await db.doc(`posOrders/${orderId}`).get()).data();
   assert(o, "找不到這張單", "not-found");
   const lines = (o.lines as Line[]).map((l, index) => ({ index, qty: l.qty - l.refundedQty }));
-  return doRefund(actor, orderId, `void_${orderId}`, lines, "original", str(req.data?.reason, "原因", { optional: true, max: 200 }) || "作廢", true, undefined, str(req.data?.locationId, "地點", { optional: true, max: 40 }) || null);
+  const noRefund = req.data?.noRefund === true;
+  return doRefund(actor, orderId, `void_${orderId}`, lines, "original", str(req.data?.reason, "原因", { optional: true, max: 200 }) || (noRefund ? "作廢" : "整單退款"), true, undefined, str(req.data?.locationId, "地點", { optional: true, max: 40 }) || null, noRefund);
+});
+
+// ---------- 補購物禮金（結帳時忘了帶會員、回饋送失敗） ----------
+
+/**
+ * 交易瀏覽「補購物禮金」：
+ *  - 這張單沒帶會員 → 補登會員（shopperId）再送回饋
+ *  - 有會員但回饋沒送到（送失敗、或當時是 0） → 依目前回饋規則、以這張單的淨額（扣掉已退）重算後補送
+ *  - 店長以上可以自己改點數（points）
+ *  - preview: true 只試算不送
+ * 一張單只能補一次（已有回饋就不能再補）；送出的回饋記在 rewardEarned，之後退貨會照比例收回。
+ */
+export const posGrantReward = onCall({ ...opts, timeoutSeconds: 60 }, async (req) => {
+  const actor = await requireRole(req, "staff");
+  await canRefund(actor);
+  const orderId = str(req.data?.orderId, "訂單", { max: 64 });
+  const ref = db.doc(`posOrders/${orderId}`);
+  const settings = await shopSettings();
+  const o0 = (await ref.get()).data();
+  assert(o0, "找不到這張單", "not-found");
+  const shopperId = o0.shopper?.id ?? (req.data?.shopperId ? str(req.data.shopperId, "會員", { max: 64 }) : null);
+  assert(shopperId, "這張單沒有會員，請先選會員", "failed-precondition");
+  const sDoc = (await db.doc(`shoppers/${shopperId}`).get()).data();
+  assert(sDoc, "找不到這位會員", "not-found");
+  const tier = memberTier(settings, sDoc.tier);
+  const shopper = o0.shopper ?? { id: shopperId, name: sDoc.name ?? "", email: sDoc.email ?? "", mobile: sDoc.mobile ?? "", tier: tier?.name ?? null, group: sDoc.posGroup ?? sDoc.memberGroup ?? null };
+  const refunded = (o0.refunds ?? []).reduce((a: number, r: { amount: number }) => a + (r.amount ?? 0), 0);
+  const net = Math.max(0, (o0.total ?? 0) - refunded);
+  const rule = net > 0 ? rewardFor(settings, net, shopper.group ?? null, shopper.tier ?? null) : null;
+  const suggested = rule ? Math.floor(rule.points * (o0.pointMultiplier || 1)) : 0;
+  if (req.data?.preview) return { suggested, rule: rule?.rule ?? null, net, shopper: { id: shopper.id, name: shopper.name, mobile: shopper.mobile } };
+
+  let points = suggested;
+  if (req.data?.points !== undefined && req.data.points !== null && req.data.points !== "") {
+    points = int(req.data.points, "點數", { min: 1, max: 100000 });
+    assert(points === suggested || atLeast(actor.role, "manager"), "自訂點數限店長以上", "permission-denied");
+  }
+  assert(points > 0, "依目前的回饋規則，這張單沒有回饋（店長可以自訂點數）", "failed-precondition");
+
+  // 先鎖住，避免連按兩次送兩份
+  await db.runTransaction(async (tx) => {
+    const o = (await tx.get(ref)).data();
+    assert(o, "找不到這張單", "not-found");
+    assert(["completed", "partial"].includes(o.status), "這張單不能補購物禮金（已作廢或已全退）", "failed-precondition");
+    assert(!(o.rewardEarned > 0), `這張單已經回饋過 ${o.rewardEarned} 點`, "failed-precondition");
+    assert(!o.rewardGranting, "正在補送中，請稍候", "failed-precondition");
+    assert(!o.shopper || o.shopper.id === shopperId, "這張單已經有別的會員", "failed-precondition");
+    tx.update(ref, { rewardGranting: true });
+  });
+  try {
+    await meep.sendRewardPoints(shopperId, points, `門市消費回饋 ${o0.orderNo}（補發）`, rule?.expiryDays);
+  } catch (e) {
+    await ref.update({ rewardGranting: FieldValue.delete() });
+    throw new HttpsError("internal", `補送購物禮金失敗：${errMsg(e)}`);
+  }
+  const changes = [`${o0.shopper ? "" : `補登會員 ${shopper.name || shopper.mobile}；`}補購物禮金 ${points} 點${points !== suggested ? `（規則試算 ${suggested} 點）` : ""}`];
+  await ref.update({
+    ...(o0.shopper ? {} : { shopper }),
+    rewardEarned: points,
+    rewardEarnStatus: "ok",
+    rewardRule: rule?.rule ?? "補發",
+    rewardGranting: FieldValue.delete(),
+    edits: FieldValue.arrayUnion({ at: Timestamp.now(), by: actor.name, changes }),
+  });
+  await audit(actor, "pos.grantReward", { orderId, orderNo: o0.orderNo, shopperId, points, suggested, attached: !o0.shopper });
+  return { points };
 });
 
 // ---------- 編輯已完成的單（只限不影響庫存、金額的欄位） ----------
@@ -925,7 +1009,7 @@ async function computeShift(shiftId: string) {
   let rewardPoints = 0;
   for (const doc of sales.docs) {
     const o = doc.data();
-    if (o.status === "pending" || o.status === "canceled") continue;
+    if (o.status === "pending" || o.status === "canceled" || o.voidNoRefund) continue;
     orders++;
     total += o.total;
     rewardPoints += o.rewardPoints ?? 0;

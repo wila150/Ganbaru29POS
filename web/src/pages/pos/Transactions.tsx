@@ -37,6 +37,9 @@ const ORDER_BADGE: Record<PosOrder["status"], React.ReactNode> = {
   void: <Badge tone="bad">作廢</Badge>,
 };
 
+/** void 有兩種：作廢（不退款，打錯單）、整單退款 */
+const orderBadge = (o: PosOrder) => (o.status === "void" && !o.voidNoRefund && (o.refunds ?? []).some((r) => r.void) ? <Badge tone="bad">整單退款</Badge> : ORDER_BADGE[o.status]);
+
 // ---------- 交易瀏覽：查單、補印、作廢、退貨 ----------
 
 export function Transactions() {
@@ -57,7 +60,7 @@ export function Transactions() {
     return list.filter((o) => !t || o.orderNo.toLowerCase().includes(t) || (o.shopper && `${o.shopper.name} ${o.shopper.mobile}`.toLowerCase().includes(t)) || o.lines.some((l) => l.productTitle.toLowerCase().includes(t)));
   }, [list, q]);
   const current = open ? list.find((o) => o.id === open.id) ?? open : null;
-  const dayTotal = rows.filter((o) => !["canceled", "pending"].includes(o.status)).reduce((s, o) => s + o.total - (o.refunds ?? []).reduce((a, r) => a + r.amount, 0), 0);
+  const dayTotal = rows.filter((o) => !["canceled", "pending"].includes(o.status) && !o.voidNoRefund).reduce((s, o) => s + o.total - (o.refunds ?? []).reduce((a, r) => a + r.amount, 0), 0);
 
   return (
     <div className="page">
@@ -96,7 +99,7 @@ export function Transactions() {
                   <td>{o.shopper ? o.shopper.name || o.shopper.mobile : "—"}</td>
                   <td>{o.payments.map((p) => PAY_NAME[p.method]).join("+")}</td>
                   <td className="num strong">{money(o.total)}</td>
-                  <td>{ORDER_BADGE[o.status]}</td>
+                  <td>{orderBadge(o)}</td>
                 </tr>
               ))}
             </tbody>
@@ -114,9 +117,12 @@ function OrderDetail({ order: o, onClose }: { order: PosOrder; onClose: () => vo
   const [refunding, setRefunding] = useState(false);
   const [exchanging, setExchanging] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [granting, setGranting] = useState(false);
   const { busy, run } = useAction();
   const canRefund = atLeast(profile?.role, "manager") || settings.staffCanRefund;
   const open = o.status === "completed" || o.status === "partial";
+  // 作廢（不退款）只給人工記帳、還沒退過貨的單；線上付款（LINE Pay 串接、綠界、藍新）、換貨抵用只能整單退款
+  const canVoidOnly = o.status === "completed" && !(o.refunds ?? []).length && !(o.payments as { method: string; ref?: string }[]).some((p) => p.ref || ["exchange", "ecpay", "newebpay"].includes(p.method));
 
   return (
     <Modal
@@ -141,15 +147,33 @@ function OrderDetail({ order: o, onClose }: { order: PosOrder; onClose: () => vo
               <button className="btn" onClick={() => setRefunding(true)}>
                 退貨
               </button>
+              {!(o.rewardEarned > 0) && (
+                <button className="btn" onClick={() => setGranting(true)}>
+                  補購物禮金
+                </button>
+              )}
+              {canVoidOnly && (
+                <button
+                  className="btn btn-danger"
+                  disabled={busy}
+                  title="打錯單用：庫存加回、購物金退回、發票作廢，不退錢，這張單不算營收。之後請重新結帳一張正確的單。"
+                  onClick={() => {
+                    const reason = prompt("作廢（不退款）\n打錯單用：庫存加回、購物金退回、發票作廢，但不退錢，這張單不算營收。\n作廢後請重新結帳一張正確的單。\n\n作廢原因：");
+                    if (reason !== null) run(() => call("posVoid", { orderId: o.id, reason, noRefund: true, locationId: getDeviceLocationId() }), "已作廢（沒有退款），庫存已加回，請重新結帳");
+                  }}
+                >
+                  作廢
+                </button>
+              )}
               <button
                 className="btn btn-danger"
                 disabled={busy}
                 onClick={() => {
-                  const reason = prompt("作廢原因");
-                  if (reason !== null) run(() => call("posVoid", { orderId: o.id, reason, locationId: getDeviceLocationId() }), "已作廢，庫存已加回");
+                  const reason = prompt(`整單退款\n整張單退貨，並用原付款方式退 ${money(o.total - (o.refunds ?? []).reduce((a, r) => a + r.amount, 0))} 給客人（LINE Pay 會自動退款）。\n\n退款原因：`);
+                  if (reason !== null) run(() => call("posVoid", { orderId: o.id, reason, locationId: getDeviceLocationId() }), "已整單退款，庫存已加回");
                 }}
               >
-                作廢
+                整單退款
               </button>
             </>
           )}
@@ -160,7 +184,7 @@ function OrderDetail({ order: o, onClose }: { order: PosOrder; onClose: () => vo
         <span>
           {fmtTime(o.createdAt)} · {o.cashierName} {o.guests ? `· ${o.guests} 位` : ""}
         </span>
-        {ORDER_BADGE[o.status]}
+        {orderBadge(o)}
       </div>
       {o.shopper && (
         <p>
@@ -262,7 +286,15 @@ function OrderDetail({ order: o, onClose }: { order: PosOrder; onClose: () => vo
           <ul>
             {o.refunds.map((r) => (
               <li key={r.id}>
-                {fmtTime(r.at)} {r.byName} {r.void ? "作廢" : "退貨"} {money(r.amount)}（{r.payments.map((p) => PAY_NAME[p.method]).join("+")}）
+                {r.noRefund ? (
+                  <>
+                    {fmtTime(r.at)} {r.byName} 作廢（沒有退款）
+                  </>
+                ) : (
+                  <>
+                    {fmtTime(r.at)} {r.byName} {r.void ? "整單退款" : "退貨"} {money(r.amount)}（{r.payments.map((p) => PAY_NAME[p.method]).join("+")}）
+                  </>
+                )}
                 {r.pointsReturned > 0 && ` · 退回購物金 ${r.pointsReturned} 點`}
                 {r.reason && ` · ${r.reason}`}
               </li>
@@ -276,12 +308,102 @@ function OrderDetail({ order: o, onClose }: { order: PosOrder; onClose: () => vo
         </p>
       ))}
       {refunding && <RefundDialog order={o} onClose={() => setRefunding(false)} />}
+      {granting && <GrantRewardDialog order={o} onClose={() => setGranting(false)} />}
       {exchanging && (
         <ExchangeDialog
           title={`換貨：${o.orderNo}`}
           items={o.lines.map((l, i) => ({ key: String(i), title: `${l.productTitle} ${l.options}`.trim(), max: l.qty - l.refundedQty, unit: l.qty ? l.total / l.qty : 0 }))}
           request={(q) => ({ kind: "pos", orderId: o.id, lines: Object.entries(q).filter(([, n]) => n > 0).map(([i, n]) => ({ index: Number(i), qty: n })) })}
           onClose={() => setExchanging(false)}
+        />
+      )}
+    </Modal>
+  );
+}
+
+/** 補購物禮金：沒帶會員就先補登會員，依回饋規則試算點數（店長以上可改） */
+function GrantRewardDialog({ order: o, onClose }: { order: PosOrder; onClose: () => void }) {
+  const { profile } = useAuth();
+  const isManager = atLeast(profile?.role, "manager");
+  const [shopper, setShopper] = useState<Shopper | null>(null);
+  const [picking, setPicking] = useState(!o.shopper);
+  const [preview, setPreview] = useState<{ suggested: number; rule: string | null; net: number } | null>(null);
+  const [err, setErr] = useState("");
+  const [points, setPoints] = useState("");
+  const { busy, run } = useAction();
+  const toast = useToast();
+  const shopperId = o.shopper?.id ?? shopper?.id ?? null;
+  useEffect(() => {
+    if (!shopperId) return;
+    setPreview(null);
+    setErr("");
+    call<{ suggested: number; rule: string | null; net: number }>("posGrantReward", { orderId: o.id, shopperId, preview: true })
+      .then((r) => (setPreview(r), setPoints(String(r.suggested || ""))))
+      .catch((e) => setErr(e.message));
+  }, [o.id, shopperId]);
+  const n = Number(points) || 0;
+  const custom = preview && n !== preview.suggested;
+
+  return (
+    <Modal
+      title={`補購物禮金：${o.orderNo}`}
+      onClose={onClose}
+      footer={
+        <button
+          className="btn btn-primary"
+          disabled={busy || !shopperId || !preview || n <= 0 || (!!custom && !isManager)}
+          onClick={() =>
+            run(async () => {
+              const r = await call<{ points: number }>("posGrantReward", { orderId: o.id, shopperId, points: n });
+              toast(`已補送 ${r.points} 點購物禮金`, "ok");
+              onClose();
+            })
+          }
+        >
+          {busy ? "送出中…" : `補送 ${n} 點`}
+        </button>
+      }
+    >
+      <p>
+        會員：
+        {o.shopper ? (
+          `${o.shopper.name} ${o.shopper.mobile}`
+        ) : shopper ? (
+          <>
+            {shopper.name} {shopper.mobile}{" "}
+            <button className="link-btn small" onClick={() => setPicking(true)}>
+              重選
+            </button>
+          </>
+        ) : (
+          <button className="btn btn-sm" onClick={() => setPicking(true)}>
+            選會員
+          </button>
+        )}
+      </p>
+      {!o.shopper && <p className="muted small">這張單結帳時沒帶會員，補送後會把這位會員登記到這張單上。</p>}
+      {err && <p className="error small">{err}</p>}
+      {preview && (
+        <>
+          <p className="small">
+            這張單淨額 {money(preview.net)}，依回饋規則{preview.rule ? `「${preview.rule}」` : ""}應回饋 <strong>{preview.suggested}</strong> 點
+          </p>
+          <label>
+            補送點數
+            <input inputMode="numeric" value={points} disabled={!isManager} onChange={(e) => setPoints(e.target.value.replace(/\D/g, ""))} />
+          </label>
+          {!isManager && <p className="muted small">自訂點數限店長以上。</p>}
+          {custom && isManager && <p className="muted small">和規則試算不同，會記在修改紀錄。</p>}
+        </>
+      )}
+      {picking && (
+        <MemberPicker
+          current={null}
+          onClose={() => setPicking(false)}
+          onPick={(s) => {
+            setShopper(s);
+            setPicking(false);
+          }}
         />
       )}
     </Modal>
@@ -526,7 +648,7 @@ export function Members() {
                     earned: o.rewardEarned ?? 0,
                     used: o.rewardPoints ?? 0,
                     back: (o.refunds ?? []).reduce((s2, r) => s2 + (r.pointsReclaimed ?? 0), 0),
-                    status: ORDER_BADGE[o.status],
+                    status: orderBadge(o),
                   }))),
               ...(src === "store"
                 ? []

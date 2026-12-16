@@ -1278,7 +1278,9 @@ interface AuditLog {
   at: Timestamp | null;
 }
 const ACTION: Record<string, string> = {
-  "pos.void": "作廢交易",
+  "pos.void": "整單退款",
+  "pos.voidNoRefund": "作廢（不退款）",
+  "pos.grantReward": "補購物禮金",
   "pos.refund": "退貨",
   "pos.discount": "改價／折扣",
   "shift.close": "日結交班",

@@ -186,6 +186,8 @@ export interface Refund {
   pointsReclaimed: number;
   reason: string;
   void: boolean;
+  /** 作廢（不退款）：打錯單，沒有退錢 */
+  noRefund?: boolean;
 }
 
 export interface PosOrder {
@@ -220,6 +222,8 @@ export interface PosOrder {
   paid: number;
   change: number;
   rewardEarned: number;
+  /** 作廢（不退款）：打錯單，整單不算營收 */
+  voidNoRefund?: boolean;
   /** 這一單讓會員升級成的等級 */
   tierUpgraded?: string | null;
   refunds: Refund[];

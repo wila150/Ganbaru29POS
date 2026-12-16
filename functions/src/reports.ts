@@ -56,7 +56,7 @@ export const reportCenter = onCall({ timeoutSeconds: 300, memory: "1GiB", maxIns
   let noCostItems = 0;
   const userName = new Map(usersSnap.docs.map((u) => [u.id, u.data().name || u.data().email]));
 
-  const orders = ordersSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as FirebaseFirestore.DocumentData).filter((o) => !["pending", "canceled"].includes(o.status) && (!loc || o.locationId === loc));
+  const orders = ordersSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as FirebaseFirestore.DocumentData).filter((o) => !["pending", "canceled"].includes(o.status) && !o.voidNoRefund && (!loc || o.locationId === loc));
 
   // ---- 營收 ----
   const sum = { orders: 0, items: 0, guests: 0, gross: 0, promo: 0, member: 0, orderDiscount: 0, allowance: 0, reward: 0, serviceFee: 0, sales: 0, refunds: 0, refundCount: 0, cogs: 0, refundCogs: 0 };
@@ -199,6 +199,7 @@ export const reportCenter = onCall({ timeoutSeconds: 300, memory: "1GiB", maxIns
     for (const r of o.refunds ?? []) {
       const at = r.at?.toMillis?.() ?? 0;
       if (at < fromMs || at > toMs) continue;
+      if (r.noRefund) continue; // 作廢（不退款）：這張單本來就不算營收
       sum.refunds += r.amount;
       sum.refundCount++;
       const date = new Date(at + 8 * 3600_000).toISOString().slice(0, 10);
